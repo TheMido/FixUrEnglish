@@ -29,9 +29,7 @@ class WindowsAppSmokeTests(unittest.TestCase):
         mock_ok.status_code = 200
         mock_ok.json.return_value = {
             "grammar": "minor",
-            "grammar_fa": "اصلاح جزئی",
             "naturalness": "okay",
-            "naturalness_fa": "قابل قبول",
             "needs_change": True,
             "improved": "Hey, are we still on for tomorrow?",
         }
@@ -42,11 +40,12 @@ class WindowsAppSmokeTests(unittest.TestCase):
             res = client.check_text("hey are we still on tmrw?")
             self.assertEqual(m.call_count, 2)
             self.assertEqual(res.grammar, "minor")
-            self.assertEqual(res.grammar_fa, "اصلاح جزئی")
+            self.assertEqual(res.grammar_label, "Minor Fix")
+            self.assertEqual(res.naturalness_label, "Okay")
             self.assertTrue(res.needs_change)
             self.assertEqual(res.improved, "Hey, are we still on for tomorrow?")
 
-    def test_api_client_stops_on_400_persian_error(self) -> None:
+    def test_api_client_stops_on_400_non_english_error(self) -> None:
         client = EngFixApiClient(
             endpoints=["https://primary.example", "https://backup.example"],
             app_token="tok-123",
@@ -55,13 +54,12 @@ class WindowsAppSmokeTests(unittest.TestCase):
         mock_400.status_code = 400
         mock_400.json.return_value = {
             "error": "no_english_text",
-            "message_fa": "متن انگلیسی برای بررسی پیدا نشد.",
         }
         with patch("api_client.requests.post", return_value=mock_400) as m:
             with self.assertRaises(ApiClientError) as ctx:
                 client.check_text("سلام")
             self.assertEqual(m.call_count, 1)
-            self.assertIn("انگلیسی", ctx.exception.message_fa)
+            self.assertIn("English", ctx.exception.message)
 
     def test_ui_widgets_instantiate_and_render(self) -> None:
         icon = create_app_icon(64)
@@ -72,15 +70,15 @@ class WindowsAppSmokeTests(unittest.TestCase):
         btn.set_loading(False)
 
         toast = MiniToast()
-        toast.show_message("تست پیام", QPoint(400, 400))
+        toast.show_message("Test message", QPoint(400, 400))
         toast.hide()
 
         card = ReviewPopupCard()
         res = CheckResult(
             grammar="needs_fix",
-            grammar_fa="نیاز به اصلاح",
+            grammar_label="Needs Fix",
             naturalness="unnatural",
-            naturalness_fa="غیرطبیعی",
+            naturalness_label="Unnatural",
             needs_change=True,
             improved="Hey bro, are we still on for the meeting tomorrow?",
         )

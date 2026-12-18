@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="tg_bg">#0A0D12</color>
+    <color name="tg_surface">#121720</color>
+    <color name="tg_card">#161D28</color>
+    <color name="tg_card_raised">#1A2230</color>
+    <color name="tg_border">#1F2937</color>
+    <color name="tg_divider">#1C2432</color>
+    <color name="tg_blue">#2A9DF4</color>
+    <color name="tg_blue_dark">#1D7EC9</color>
+    <color name="tg_text_primary">#F3F6FA</color>
+    <color name="tg_text_secondary">#8E9CB0</color>
+    <color name="tg_text_muted">#5E6B7D</color>
+    <color name="ic_launcher_bg">#2481D6</color>
+</resources>

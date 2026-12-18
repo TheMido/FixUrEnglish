@@ -5,21 +5,45 @@ from typing import List, Optional
 
 import requests
 
+GRAMMAR_EN = {
+    "perfect": "Great",
+    "minor": "Minor Fix",
+    "needs_fix": "Needs Fix",
+}
+
+NATURALNESS_EN = {
+    "natural": "Natural",
+    "okay": "Okay",
+    "unnatural": "Unnatural",
+}
+
+ERROR_MESSAGES_EN = {
+    "unauthorized": "Invalid access token.",
+    "server_misconfigured": "Server token is not configured.",
+    "rate_limited": "Too many requests. Please wait a few seconds.",
+    "invalid_json": "Invalid request format.",
+    "empty_text": "No text found to check.",
+    "text_too_long": "Message is too long (max 1500 characters).",
+    "no_english_text": "No English text found to check.",
+    "no_providers": "No AI providers are configured on the server.",
+    "upstream_failed": "AI service didn't respond. Please try again.",
+}
+
 
 @dataclass
 class CheckResult:
     grammar: str
-    grammar_fa: str
+    grammar_label: str
     naturalness: str
-    naturalness_fa: str
+    naturalness_label: str
     needs_change: bool
     improved: str
 
 
 class ApiClientError(Exception):
-    def __init__(self, message_fa: str, code: str = "error") -> None:
-        super().__init__(message_fa)
-        self.message_fa = message_fa
+    def __init__(self, message: str, code: str = "error") -> None:
+        super().__init__(message)
+        self.message = message
         self.code = code
 
 
@@ -31,7 +55,7 @@ class EngFixApiClient:
 
     def check_text(self, text: str) -> CheckResult:
         if not self.endpoints:
-            raise ApiClientError("آدرس سرور تنظیم نشده است.", "no_endpoints")
+            raise ApiClientError("Server URL is not configured.", "no_endpoints")
 
         last_error: Optional[ApiClientError] = None
         headers = {
@@ -50,45 +74,45 @@ class EngFixApiClient:
                 )
             except requests.Timeout:
                 last_error = ApiClientError(
-                    "زمان اتصال به سرور تمام شد، دوباره امتحان کن.", "timeout"
+                    "Request timed out. Please try again.", "timeout"
                 )
                 continue
             except requests.RequestException:
                 last_error = ApiClientError(
-                    "اتصال به سرور برقرار نشد. اینترنت خود را بررسی کن.", "network"
+                    "Could not reach server. Check your internet connection.", "network"
                 )
                 continue
 
             try:
                 data = res.json()
             except ValueError:
-                last_error = ApiClientError("پاسخ سرور نامعتبر بود.", "bad_response")
+                last_error = ApiClientError("Invalid server response.", "bad_response")
                 continue
 
             if res.status_code == 200:
+                grammar = str(data.get("grammar", "minor")).lower()
+                naturalness = str(data.get("naturalness", "okay")).lower()
                 return CheckResult(
-                    grammar=str(data.get("grammar", "minor")),
-                    grammar_fa=str(data.get("grammar_fa", "نامشخص")),
-                    naturalness=str(data.get("naturalness", "okay")),
-                    naturalness_fa=str(data.get("naturalness_fa", "نامشخص")),
+                    grammar=grammar,
+                    grammar_label=GRAMMAR_EN.get(grammar, "Minor Fix"),
+                    naturalness=naturalness,
+                    naturalness_label=NATURALNESS_EN.get(naturalness, "Okay"),
                     needs_change=bool(data.get("needs_change", True)),
                     improved=str(data.get("improved", "")).strip(),
                 )
 
-            msg_fa = str(data.get("message_fa") or "")
             err_code = str(data.get("error") or f"http_{res.status_code}")
+            msg = ERROR_MESSAGES_EN.get(err_code)
 
-            # Client-side validation / auth errors shouldn't retry another mirror unnecessarily
             if res.status_code in (400, 401, 429):
                 raise ApiClientError(
-                    msg_fa or "درخواست معتبر نیست یا محدودیت ارسال فعال شده است.",
+                    msg or "Invalid request or rate limit reached.",
                     err_code,
                 )
 
-            # 5xx errors -> try fallback endpoint if available
             last_error = ApiClientError(
-                msg_fa or "سرویس موقتاً در دسترس نیست، دوباره امتحان کن.",
+                msg or "Service temporarily unavailable. Please try again.",
                 err_code,
             )
 
-        raise last_error or ApiClientError("خطای ناشناخته در ارتباط با سرور.", "unknown")
+        raise last_error or ApiClientError("Unexpected server error.", "unknown")

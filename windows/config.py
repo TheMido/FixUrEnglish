@@ -11,6 +11,7 @@ from typing import List
 from embedded_config import EMBEDDED_APP_TOKEN, EMBEDDED_ENDPOINTS
 
 APP_NAME = "TelegramEngFix"
+APP_VERSION = "1.0.0"
 RUN_REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
 
 DEFAULT_OFFSET_X = -118  # Distance from right edge of Telegram window (logical px)

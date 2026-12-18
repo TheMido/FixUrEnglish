@@ -1,4 +1,6 @@
 node_modules/
+.agents/
+skills-lock.json
 .env
 .vercel/
 .netlify/
@@ -12,3 +14,13 @@ windows/*.spec
 windows/app_icon.ico
 windows/config.local.json
 windows/local_secrets.py
+android/local.properties
+android/local.secrets.properties
+android/keystore.properties
+android/.gradle/
+android/build/
+android/app/build/
+android/dist/
+android/.tools/
+android/*.jks
+android/*.keystore

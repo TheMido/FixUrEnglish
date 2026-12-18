@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 from api_client import ApiClientError, CheckResult, EngFixApiClient
 from config import (
     APP_NAME,
+    APP_VERSION,
     AppConfig,
 )
 from ui import FloatingTriggerButton, MiniToast, ReviewPopupCard, create_app_icon
@@ -62,9 +63,9 @@ class CheckWorker(QThread):
             result = self._client.check_text(self._text)
             self.finished_ok.emit(result)
         except ApiClientError as exc:
-            self.finished_err.emit(exc.message_fa)
+            self.finished_err.emit(exc.message)
         except Exception:
-            self.finished_err.emit("خطای غیرمنتظره رخ داد، دوباره امتحان کن.")
+            self.finished_err.emit("Unexpected error. Please try again.")
 
 
 class TelegramEngFixController(QObject):
@@ -96,14 +97,14 @@ class TelegramEngFixController(QObject):
 
         # System Tray
         self._tray = QSystemTrayIcon(self._icon, self._app)
-        self._tray.setToolTip(f"{APP_NAME} — دستیار اصلاح متن انگلیسی تلگرام")
+        self._tray.setToolTip(f"FixUrEnglish v{APP_VERSION} · Made by Mido")
         self._build_tray_menu()
         self._tray.show()
 
         if not self._config.first_run_shown:
             self._tray.showMessage(
-                "TelegramEngFix فعال شد ✨",
-                "وقتی تلگرام را باز کنید، دکمه ✨ کنار کادر تایپ ظاهر می‌شود (یا Ctrl+Shift+G بزنید).",
+                "FixUrEnglish is running ✨",
+                "Open Telegram to see the ✨ button next to your message box (or press Ctrl+Shift+G).",
                 self._icon,
                 5000,
             )
@@ -229,7 +230,7 @@ class TelegramEngFixController(QObject):
 
         if not text:
             self._toast.show_message(
-                "اول متن انگلیسی رو توی کادر تایپ تلگرام بنویس.",
+                "Type an English message in Telegram first.",
                 anchor,
                 is_error=True,
             )
@@ -262,9 +263,9 @@ class TelegramEngFixController(QObject):
         ok = replace_text_in_telegram(hwnd, improved_text)
         anchor = self._button.pos() if self._button.isVisible() else QPoint(600, 500)
         if ok:
-            self._toast.show_message("اصلاح با موفقیت اعمال شد ✓", anchor, is_error=False, duration_ms=1600)
+            self._toast.show_message("Applied ✓", anchor, is_error=False, duration_ms=1600)
         else:
-            self._toast.show_message("جایگزینی انجام نشد؛ متن را کپی کن.", anchor, is_error=True)
+            self._toast.show_message("Couldn't replace text; use Copy instead.", anchor, is_error=True)
 
     def _quit(self) -> None:
         user32.UnregisterHotKey(None, HOTKEY_ID)

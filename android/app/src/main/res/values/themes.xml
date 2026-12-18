@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.FixUrEnglish" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:windowBackground">@color/tg_bg</item>
+        <item name="android:statusBarColor">@color/tg_bg</item>
+        <item name="android:navigationBarColor">@color/tg_bg</item>
+        <item name="colorPrimary">@color/tg_blue</item>
+        <item name="colorPrimaryDark">@color/tg_bg</item>
+        <item name="colorAccent">@color/tg_blue</item>
+    </style>
+</resources>

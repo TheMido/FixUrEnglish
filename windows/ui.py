@@ -4,9 +4,7 @@ import math
 from typing import Optional
 
 from PySide6.QtCore import (
-    QEasingCurve,
     QPoint,
-    QPropertyAnimation,
     QRectF,
     Qt,
     QTimer,
@@ -37,6 +35,7 @@ from PySide6.QtWidgets import (
 )
 
 from api_client import CheckResult
+from config import APP_VERSION
 from win32_bridge import make_window_no_activate
 
 
@@ -47,12 +46,10 @@ def create_app_icon(size: int = 64) -> QIcon:
     painter = QPainter(pix)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-    # Circle background
     painter.setBrush(QColor("#2B8AE2"))
     painter.setPen(Qt.PenStyle.NoPen)
     painter.drawEllipse(2, 2, size - 4, size - 4)
 
-    # 4-point sparkle star in center
     cx, cy = size / 2.0, size / 2.0
     r_outer = size * 0.30
     r_inner = size * 0.10
@@ -70,7 +67,6 @@ def create_app_icon(size: int = 64) -> QIcon:
     painter.setBrush(QColor("#FFFFFF"))
     painter.drawPath(path)
 
-    # Tiny accent star
     sx, sy = cx + size * 0.19, cy - size * 0.19
     sr = size * 0.075
     painter.drawEllipse(QRectF(sx - sr / 2, sy - sr / 2, sr, sr))
@@ -105,7 +101,7 @@ class FloatingTriggerButton(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setFixedSize(self.SIZE + 8, self.SIZE + 8)
         self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self.setToolTip("بررسی و بهبود متن انگلیسی (کلیک یا Ctrl+Shift+G)")
+        self.setToolTip("Check & improve English (Click or Ctrl+Shift+G)")
 
         self._hovered = False
         self._loading = False
@@ -189,12 +185,10 @@ class FloatingTriggerButton(QWidget):
         diameter = self.SIZE
         rect = QRectF(margin, margin, diameter, diameter)
 
-        # Subtle shadow ring
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(0, 0, 0, 85))
         painter.drawEllipse(QRectF(margin, margin + 2, diameter, diameter))
 
-        # Main circle
         bg = QColor("#3699F5") if self._hovered else QColor("#2481D6")
         if self._loading:
             bg = QColor("#1D5FA0")
@@ -212,7 +206,6 @@ class FloatingTriggerButton(QWidget):
             arc_rect = QRectF(cx - 10, cy - 10, 20, 20)
             painter.drawArc(arc_rect, -self._spin_angle * 16, 250 * 16)
         else:
-            # Crisp 4-point sparkle icon
             r_outer = 10.5
             r_inner = 3.4
             path = QPainterPath()
@@ -230,14 +223,13 @@ class FloatingTriggerButton(QWidget):
             painter.setBrush(QColor("#FFFFFF"))
             painter.drawPath(path)
 
-            # Secondary mini star
             painter.drawEllipse(QRectF(cx + 6.5, cy - 9.5, 3.4, 3.4))
 
         painter.end()
 
 
 class MiniToast(QWidget):
-    """Non-intrusive floating Persian notification banner."""
+    """Non-intrusive floating notification banner."""
 
     def __init__(self) -> None:
         super().__init__(
@@ -249,7 +241,7 @@ class MiniToast(QWidget):
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
-        self.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        self.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(6, 6, 6, 6)
@@ -305,7 +297,7 @@ class ReviewPopupCard(QWidget):
             | Qt.WindowType.Tool,
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        self.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
         self.setFixedWidth(400)
 
         root = QVBoxLayout(self)
@@ -316,9 +308,9 @@ class ReviewPopupCard(QWidget):
         card.setStyleSheet(
             """
             QFrame#Card {
-                background-color: #17212B;
-                border: 1px solid #2B3B4C;
-                border-radius: 14px;
+                background-color: #151C27;
+                border: 1px solid #232E3F;
+                border-radius: 16px;
             }
             """
         )
@@ -333,7 +325,6 @@ class ReviewPopupCard(QWidget):
         card_layout.setContentsMargins(14, 12, 14, 12)
         card_layout.setSpacing(10)
 
-        # Header badges row (Grammar + Naturalness)
         badges_row = QHBoxLayout()
         badges_row.setSpacing(8)
 
@@ -368,8 +359,8 @@ class ReviewPopupCard(QWidget):
         badges_row.addWidget(close_x)
         card_layout.addLayout(badges_row)
 
-        # Status note (shown when text is already great)
-        self._perfect_banner = QLabel("✓ متن شما عالی و طبیعی است و نیازی به تغییر ندارد.")
+        self._perfect_banner = QLabel("✓ Your message looks great and natural — no changes needed.")
+        self._perfect_banner.setWordWrap(True)
         self._perfect_banner.setFont(QFont("Segoe UI", 9, QFont.Weight.DemiBold))
         self._perfect_banner.setStyleSheet(
             """
@@ -385,8 +376,7 @@ class ReviewPopupCard(QWidget):
         self._perfect_banner.hide()
         card_layout.addWidget(self._perfect_banner)
 
-        # Suggested improved version label + editable text box (LTR)
-        self._suggestion_label = QLabel("نسخه پیشنهادی:")
+        self._suggestion_label = QLabel("Suggested version:")
         self._suggestion_label.setFont(QFont("Segoe UI", 9))
         self._suggestion_label.setStyleSheet("color: #9EB0C5;")
         card_layout.addWidget(self._suggestion_label)
@@ -413,33 +403,32 @@ class ReviewPopupCard(QWidget):
         )
         card_layout.addWidget(self._text_edit)
 
-        # Action buttons row
         btn_row = QHBoxLayout()
         btn_row.setSpacing(8)
 
-        self._apply_btn = QPushButton("✓ اعمال با یک کلیک")
+        self._apply_btn = QPushButton("Apply")
         self._apply_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self._apply_btn.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
         self._apply_btn.setStyleSheet(
             """
             QPushButton {
-                background-color: #2481D6;
+                background-color: #2A9DF4;
                 color: #FFFFFF;
                 border: none;
-                border-radius: 9px;
+                border-radius: 10px;
                 padding: 9px 16px;
             }
             QPushButton:hover {
-                background-color: #3699F5;
+                background-color: #3EABFA;
             }
             QPushButton:pressed {
-                background-color: #1B6AB3;
+                background-color: #1D7EC9;
             }
             """
         )
         self._apply_btn.clicked.connect(self._on_apply)
 
-        self._copy_btn = QPushButton("کپی")
+        self._copy_btn = QPushButton("Copy")
         self._copy_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self._copy_btn.setFont(QFont("Segoe UI", 9))
         self._copy_btn.setStyleSheet(
@@ -462,7 +451,12 @@ class ReviewPopupCard(QWidget):
         btn_row.addWidget(self._copy_btn)
         card_layout.addLayout(btn_row)
 
-        # Shortcuts
+        footer = QLabel(f"FixUrEnglish v{APP_VERSION} · Made by Mido")
+        footer.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        footer.setFont(QFont("Segoe UI", 8))
+        footer.setStyleSheet("color: #5E6B7D; padding-top: 2px;")
+        card_layout.addWidget(footer)
+
         QShortcut(QKeySequence("Escape"), self, self.hide_card)
         QShortcut(QKeySequence("Ctrl+Return"), self, self._on_apply)
 
@@ -482,11 +476,11 @@ class ReviewPopupCard(QWidget):
         )
 
     def show_result(self, result: CheckResult, anchor: QPoint) -> None:
-        self._style_badge(self._grammar_badge, "گرامر", result.grammar_fa, result.grammar)
-        self._style_badge(self._natural_badge, "طبیعی‌بودن", result.naturalness_fa, result.naturalness)
+        self._style_badge(self._grammar_badge, "Grammar", result.grammar_label, result.grammar)
+        self._style_badge(self._natural_badge, "Naturalness", result.naturalness_label, result.naturalness)
 
         self._text_edit.setPlainText(result.improved)
-        self._copy_btn.setText("کپی")
+        self._copy_btn.setText("Copy")
 
         if result.needs_change:
             self._perfect_banner.hide()
@@ -523,7 +517,7 @@ class ReviewPopupCard(QWidget):
         text = self._text_edit.toPlainText().strip()
         if text:
             QApplication.clipboard().setText(text)
-            self._copy_btn.setText("کپی شد ✓")
+            self._copy_btn.setText("Copied ✓")
 
     def hide_card(self) -> None:
         self.hide()
