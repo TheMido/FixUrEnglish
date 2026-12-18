@@ -11,6 +11,7 @@ export interface ProviderTarget {
   baseUrl?: string;
   extraHeaders?: Record<string, string>;
   useJsonFormat?: boolean;
+  extraBody?: Record<string, unknown>;
 }
 
 export interface EnvConfig {
@@ -97,6 +98,7 @@ export function buildProviderTargets(env: EnvConfig): ProviderTarget[] {
         apiKey: string;
         model: string;
         useJsonFormat?: boolean;
+        extraBody?: Record<string, unknown>;
       }>;
       if (Array.isArray(parsed)) {
         buckets.custom = parsed
@@ -109,6 +111,7 @@ export function buildProviderTargets(env: EnvConfig): ProviderTarget[] {
             model: item.model,
             baseUrl: item.baseUrl.replace(/\/+$/, ''),
             useJsonFormat: item.useJsonFormat,
+            extraBody: item.extraBody,
           }));
       }
     } catch {
@@ -203,11 +206,12 @@ async function callOpenAICompatible(
     const payload: Record<string, unknown> = {
       model: target.model,
       temperature: 0.2,
-      max_tokens: 1024,
+      max_tokens: 2048,
       messages: [
         { role: 'system', content: SYSTEM_PROMPT },
         { role: 'user', content: text },
       ],
+      ...(target.extraBody || {}),
     };
     if (includeResponseFormat) {
       payload.response_format = { type: 'json_object' };
