@@ -26,10 +26,13 @@ function splitCsv(val?: string): string[] {
     .filter(Boolean);
 }
 
-function rotateKeys<T>(items: T[]): T[] {
-  if (items.length <= 1) return items;
-  const offset = Math.floor(Math.random() * items.length);
-  return [...items.slice(offset), ...items.slice(0, offset)];
+function shuffleItems<T>(items: T[]): T[] {
+  const copy = [...items];
+  for (let i = copy.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
 }
 
 export function buildProviderTargets(env: EnvConfig): ProviderTarget[] {
@@ -40,7 +43,7 @@ export function buildProviderTargets(env: EnvConfig): ProviderTarget[] {
       : ['groq', 'gemini', 'openrouter', 'openai', 'deepseek', 'custom'];
 
   const buckets: Record<string, ProviderTarget[]> = {
-    groq: rotateKeys(splitCsv(env.GROQ_API_KEYS || env.GROQ_API_KEY)).map((apiKey, idx) => ({
+    groq: shuffleItems(splitCsv(env.GROQ_API_KEYS || env.GROQ_API_KEY)).map((apiKey, idx) => ({
       id: `groq#${idx + 1}`,
       provider: 'groq',
       kind: 'openai-compatible',
@@ -48,14 +51,14 @@ export function buildProviderTargets(env: EnvConfig): ProviderTarget[] {
       model: env.GROQ_MODEL?.trim() || 'llama-3.3-70b-versatile',
       baseUrl: 'https://api.groq.com/openai/v1',
     })),
-    gemini: rotateKeys(splitCsv(env.GEMINI_API_KEYS || env.GEMINI_API_KEY)).map((apiKey, idx) => ({
+    gemini: shuffleItems(splitCsv(env.GEMINI_API_KEYS || env.GEMINI_API_KEY)).map((apiKey, idx) => ({
       id: `gemini#${idx + 1}`,
       provider: 'gemini',
       kind: 'gemini',
       apiKey,
       model: env.GEMINI_MODEL?.trim() || 'gemini-2.5-flash',
     })),
-    openrouter: rotateKeys(splitCsv(env.OPENROUTER_API_KEYS || env.OPENROUTER_API_KEY)).map(
+    openrouter: shuffleItems(splitCsv(env.OPENROUTER_API_KEYS || env.OPENROUTER_API_KEY)).map(
       (apiKey, idx) => ({
         id: `openrouter#${idx + 1}`,
         provider: 'openrouter',
@@ -69,7 +72,7 @@ export function buildProviderTargets(env: EnvConfig): ProviderTarget[] {
         },
       }),
     ),
-    openai: rotateKeys(splitCsv(env.OPENAI_API_KEYS || env.OPENAI_API_KEY)).map((apiKey, idx) => ({
+    openai: shuffleItems(splitCsv(env.OPENAI_API_KEYS || env.OPENAI_API_KEY)).map((apiKey, idx) => ({
       id: `openai#${idx + 1}`,
       provider: 'openai',
       kind: 'openai-compatible',
@@ -77,7 +80,7 @@ export function buildProviderTargets(env: EnvConfig): ProviderTarget[] {
       model: env.OPENAI_MODEL?.trim() || 'gpt-4o-mini',
       baseUrl: env.OPENAI_BASE_URL?.trim() || 'https://api.openai.com/v1',
     })),
-    deepseek: rotateKeys(splitCsv(env.DEEPSEEK_API_KEYS || env.DEEPSEEK_API_KEY)).map(
+    deepseek: shuffleItems(splitCsv(env.DEEPSEEK_API_KEYS || env.DEEPSEEK_API_KEY)).map(
       (apiKey, idx) => ({
         id: `deepseek#${idx + 1}`,
         provider: 'deepseek',
@@ -95,24 +98,35 @@ export function buildProviderTargets(env: EnvConfig): ProviderTarget[] {
       const parsed = JSON.parse(env.CUSTOM_PROVIDERS_JSON) as Array<{
         name?: string;
         baseUrl: string;
-        apiKey: string;
+        apiKey?: string;
+        apiKeys?: string[];
         model: string;
         useJsonFormat?: boolean;
         extraBody?: Record<string, unknown>;
       }>;
       if (Array.isArray(parsed)) {
-        buckets.custom = parsed
-          .filter((item) => item && item.baseUrl && item.apiKey && item.model)
-          .map((item, idx) => ({
-            id: `${item.name || 'custom'}#${idx + 1}`,
-            provider: item.name || 'custom',
-            kind: 'openai-compatible' as const,
-            apiKey: item.apiKey,
-            model: item.model,
-            baseUrl: item.baseUrl.replace(/\/+$/, ''),
-            useJsonFormat: item.useJsonFormat,
-            extraBody: item.extraBody,
-          }));
+        const customTargets: ProviderTarget[] = [];
+        for (const item of parsed) {
+          if (!item || !item.baseUrl || !item.model) continue;
+          const keys = [
+            ...(Array.isArray(item.apiKeys) ? item.apiKeys.map((k) => String(k).trim()).filter(Boolean) : []),
+            ...splitCsv(item.apiKey),
+          ];
+          const randomizedKeys = shuffleItems(keys);
+          randomizedKeys.forEach((apiKey, idx) => {
+            customTargets.push({
+              id: `${item.name || 'custom'}#${idx + 1}`,
+              provider: item.name || 'custom',
+              kind: 'openai-compatible',
+              apiKey,
+              model: item.model,
+              baseUrl: item.baseUrl.replace(/\/+$/, ''),
+              useJsonFormat: item.useJsonFormat,
+              extraBody: item.extraBody,
+            });
+          });
+        }
+        buckets.custom = customTargets;
       }
     } catch {
       // Ignore malformed CUSTOM_PROVIDERS_JSON rather than crashing other providers
@@ -132,7 +146,7 @@ export function buildProviderTargets(env: EnvConfig): ProviderTarget[] {
       targets.push(...list);
     }
   }
-  return targets;
+  return env.SHUFFLE_PROVIDERS === 'true' ? shuffleItems(targets) : targets;
 }
 
 async function fetchWithTimeout(

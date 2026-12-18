@@ -138,3 +138,26 @@ test('POST /api/check automatically fails over across providers until one succee
   assert.equal(body.needs_change, true);
   assert.equal(body.improved, 'Hey bro, are we still on for the meeting tomorrow?');
 });
+
+test('CUSTOM_PROVIDERS_JSON expands and randomly distributes multiple apiKeys', async () => {
+  const { buildProviderTargets } = await import('../src/providers.js');
+  const env = {
+    CUSTOM_PROVIDERS_JSON: JSON.stringify([
+      {
+        name: 'nvidia-ultra',
+        baseUrl: 'https://integrate.api.nvidia.com/v1',
+        apiKeys: ['key-A', 'key-B'],
+        model: 'nvidia/nemotron-3-ultra-550b-a55b',
+      },
+    ]),
+  };
+
+  const firstKeysSeen = new Set<string>();
+  for (let i = 0; i < 30; i += 1) {
+    const targets = buildProviderTargets(env);
+    assert.equal(targets.length, 2);
+    firstKeysSeen.add(targets[0].apiKey);
+  }
+  assert.equal(firstKeysSeen.has('key-A'), true);
+  assert.equal(firstKeysSeen.has('key-B'), true);
+});
