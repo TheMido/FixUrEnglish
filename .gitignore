@@ -1,0 +1,14 @@
+node_modules/
+.env
+.vercel/
+.netlify/
+dist/
+__pycache__/
+*.pyc
+.venv/
+windows/build/
+windows/dist/
+windows/*.spec
+windows/app_icon.ico
+windows/config.local.json
+windows/local_secrets.py
