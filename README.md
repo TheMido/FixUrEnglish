@@ -1,13 +1,28 @@
 # FixUrEnglish ✨
 
-One-click English grammar & naturalness checker for **Telegram** on **Windows** and **Android**, backed by a free serverless **Multi-Provider AI Relay** (Vercel / Netlify) so your friends never need to configure API keys or install anything.
+[![Release](https://img.shields.io/github/v/release/TheMido/FixUrEnglish?style=flat-square&color=2AABEE&label=release)](https://github.com/TheMido/FixUrEnglish/releases/latest)
+[![Android](https://img.shields.io/badge/Android-6.0%E2%80%9316-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/TheMido/FixUrEnglish/releases/latest)
+[![Windows](https://img.shields.io/badge/Windows-10%2F11-0078D6?style=flat-square&logo=windows&logoColor=white)](#2-build-the-portable-windows-app-windows)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
+
+One-click English grammar & naturalness checker for **Telegram** on **Android** and **Windows**, backed by a free serverless **Multi-Provider AI Relay** (Vercel / Netlify) so friends never need to configure API keys or install dependencies.
+
+---
+
+## Download (Android)
+
+Download the latest universal APK from **[GitHub Releases](https://github.com/TheMido/FixUrEnglish/releases/latest)** (`FixUrEnglish-v1.0.0.apk`, works on Android 6.0 – 16 across all 32/64-bit devices):
+
+1. Install **`FixUrEnglish-v1.0.0.apk`**.
+2. Open **Accessibility Service** → go to **Downloaded apps** (Xiaomi) or **Installed apps** (Samsung / Pixel) and enable **FixUrEnglish**.
+3. Tap **Background Stability → Allow** so your phone never stops the floating button in the background.
 
 ---
 
 ## Features
 
-- **Native-feeling Telegram Overlay (Windows):** A subtle floating `✨` button appears beside active Telegram Desktop clients (`Telegram.exe`, `AyuGram`, `Kotatogram`, `64Gram`, `Unigram`, `MaterialGram`), moves smoothly with the window, and never steals focus.
-- **Native Android App (`android/`):** Universal single APK compatible with **Android 6.0 – 16** (all 32/64-bit devices, `v1 + v2` signed) with a steady pinned floating button, silent top notification-shade **Turn Off** button, Quick Settings tile, Background Stability helper, and built-in **GitHub Releases Update Checker**.
+- **Native Android App (`android/`):** Universal single APK (`minSdk 23`, `targetSdk 35`, `v1 + v2` signed) with a steady pinned floating button, silent top notification-shade **Turn Off** button, Quick Settings tile, 1-tap Background Stability exemption, and built-in **GitHub Releases Update Checker**.
+- **Native-feeling Telegram Overlay (`windows/`):** A subtle floating `✨` button appears beside active Telegram Desktop clients (`Telegram.exe`, `AyuGram`, `Kotatogram`, `64Gram`, `Unigram`, `MaterialGram`), moves smoothly with the window, and never steals focus.
 - **One-Click Check & Apply:** Reads your draft without losing your clipboard, evaluates **Grammar** & **Naturalness**, suggests a cleaner natural version (no clutter), and replaces the message in one click.
 - **Zero-Install Portable `.exe`:** Builds into a single standalone `TelegramEngFix.exe` with pre-configured endpoints & token so non-technical friends just double-click and go.
 - **Free Multi-Provider AI Relay (`server/`):**
@@ -37,13 +52,11 @@ FixUrEnglish/
 │   ├── app/src/     # Main UI, overlay controller, keep-alive FGS, updater
 │   ├── version.properties  # App version metadata (v1.0.0)
 │   └── build_apk.ps1       # Portable universal release APK builder
-└── docs/
-    └── DEPLOY_AND_USE.md   # Step-by-step Persian deployment & sharing guide
 ```
 
 ---
 
-## Quick Start
+## Self-Hosting & Building
 
 ### 1. Deploy the Relay Server (`server/`)
 1. Import this repo on [Vercel](https://vercel.com) (Hobby free plan) and set **Root Directory** to `server`.
@@ -75,18 +88,11 @@ npm test
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\android\build_apk.ps1
    ```
-3. Share `android/dist/FixUrEnglish-v1.0.0.apk` (works on Android 6.0 – 16).
-
-For the full Persian setup guide, see [docs/DEPLOY_AND_USE.md](docs/DEPLOY_AND_USE.md).
+3. Share `android/dist/FixUrEnglish-v1.0.0.apk` (compatible with Android 6.0 – 16).
 
 ---
 
-## Roadmap
+## License
 
-- [x] **Phase 1:** Free serverless multi-provider AI relay (Vercel + Netlify)
-- [x] **Phase 2:** Windows portable Telegram overlay app (`TelegramEngFix.exe`)
-- [x] **Phase 3:** Native Android app (`FixUrEnglish-v1.0.0.apk`, Kotlin + AccessibilityService)
-
----
-
+Released under the [MIT License](LICENSE).  
 *Made by Mido*
