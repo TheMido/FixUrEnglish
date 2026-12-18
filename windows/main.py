@@ -12,11 +12,7 @@ from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 from api_client import ApiClientError, CheckResult, EngFixApiClient
 from config import (
     APP_NAME,
-    DEFAULT_OFFSET_X,
-    DEFAULT_OFFSET_Y,
     AppConfig,
-    is_autostart_enabled,
-    set_autostart,
 )
 from ui import FloatingTriggerButton, MiniToast, ReviewPopupCard, create_app_icon
 from win32_bridge import (
@@ -83,6 +79,7 @@ class TelegramEngFixController(QObject):
         self._active_telegram_rect: Optional[WindowRect] = None
         self._worker: Optional[CheckWorker] = None
         self._busy = False
+        self._non_telegram_ticks = 0
 
         # UI components
         self._icon = create_app_icon(64)
@@ -126,43 +123,10 @@ class TelegramEngFixController(QObject):
 
     def _build_tray_menu(self) -> None:
         menu = QMenu()
-
-        status_action = QAction("✨ فعال کنار تلگرام", menu)
-        status_action.setEnabled(False)
-        menu.addAction(status_action)
-        menu.addSeparator()
-
-        check_now = QAction("بررسی متن الان (Ctrl+Shift+G)", menu)
-        check_now.triggered.connect(self.trigger_check)
-        menu.addAction(check_now)
-
-        self._autostart_action = QAction("اجرای خودکار هنگام روشن شدن ویندوز", menu)
-        self._autostart_action.setCheckable(True)
-        self._autostart_action.setChecked(is_autostart_enabled())
-        self._autostart_action.triggered.connect(self._toggle_autostart)
-        menu.addAction(self._autostart_action)
-
-        reset_pos = QAction("برگرداندن جای دکمه به حالت پیش‌فرض", menu)
-        reset_pos.triggered.connect(self._reset_button_offset)
-        menu.addAction(reset_pos)
-
-        menu.addSeparator()
-        quit_action = QAction("خروج", menu)
+        quit_action = QAction("Exit", menu)
         quit_action.triggered.connect(self._quit)
         menu.addAction(quit_action)
-
         self._tray.setContextMenu(menu)
-
-    def _toggle_autostart(self, checked: bool) -> None:
-        ok = set_autostart(checked)
-        if not ok:
-            self._autostart_action.setChecked(not checked)
-
-    def _reset_button_offset(self) -> None:
-        self._config.offset_x = DEFAULT_OFFSET_X
-        self._config.offset_y = DEFAULT_OFFSET_Y
-        self._config.save()
-        self._reposition_button()
 
     def _physical_to_logical_bottom_right(self, rect: WindowRect) -> QPoint:
         """Converts physical Win32 bottom-right pixel to Qt logical screen coordinates."""
@@ -185,7 +149,7 @@ class TelegramEngFixController(QObject):
         return QPoint(int(round(rect.right / dpr)), int(round(rect.bottom / dpr)))
 
     def _reposition_button(self) -> None:
-        if not self._active_telegram_rect:
+        if not self._active_telegram_rect or self._button.is_interacting:
             return
         br = self._physical_to_logical_bottom_right(self._active_telegram_rect)
         x = br.x() + self._config.offset_x
@@ -202,13 +166,21 @@ class TelegramEngFixController(QObject):
         self._config.save()
 
     def _poll_telegram_window(self) -> None:
+        # Never fight the user or hide the button while they are pressing/dragging it
+        if self._button.is_interacting:
+            self._non_telegram_ticks = 0
+            return
+
         fg = get_foreground_hwnd()
         if not fg:
-            self._hide_overlays()
+            self._non_telegram_ticks += 1
+            if self._non_telegram_ticks >= 3:
+                self._hide_overlays()
             return
 
         fg_pid = get_window_pid(fg)
         if is_telegram_hwnd(fg):
+            self._non_telegram_ticks = 0
             rect = get_window_rect(fg)
             if rect:
                 self._active_telegram_hwnd = fg
@@ -220,13 +192,17 @@ class TelegramEngFixController(QObject):
 
         # Keep visible while user interacts with our popup or toast
         if fg_pid == self._own_pid and self._active_telegram_hwnd:
+            self._non_telegram_ticks = 0
             rect = get_window_rect(self._active_telegram_hwnd)
             if rect:
                 self._active_telegram_rect = rect
                 self._reposition_button()
                 return
 
-        self._hide_overlays()
+        # Small grace period (~250ms) prevents brief flicker when Telegram opens tooltips/menus
+        self._non_telegram_ticks += 1
+        if self._non_telegram_ticks >= 3:
+            self._hide_overlays()
 
     def _hide_overlays(self) -> None:
         if self._button.isVisible() and not self._busy:

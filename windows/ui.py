@@ -113,10 +113,15 @@ class FloatingTriggerButton(QWidget):
         self._press_global: Optional[QPoint] = None
         self._press_win_pos: Optional[QPoint] = None
         self._dragging = False
+        self._pressed = False
 
         self._spin_timer = QTimer(self)
         self._spin_timer.setInterval(30)
         self._spin_timer.timeout.connect(self._on_spin_tick)
+
+    @property
+    def is_interacting(self) -> bool:
+        return self._pressed or self._dragging
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
@@ -146,16 +151,18 @@ class FloatingTriggerButton(QWidget):
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
+            self._pressed = True
             self._press_global = event.globalPosition().toPoint()
             self._press_win_pos = self.pos()
             self._dragging = False
             event.accept()
 
     def mouseMoveEvent(self, event) -> None:
-        if self._press_global is not None and self._press_win_pos is not None:
+        if self._pressed and self._press_global is not None and self._press_win_pos is not None:
             delta = event.globalPosition().toPoint() - self._press_global
-            if not self._dragging and (abs(delta.x()) > 6 or abs(delta.y()) > 6):
+            if not self._dragging and (abs(delta.x()) > 4 or abs(delta.y()) > 4):
                 self._dragging = True
+                self.setCursor(QCursor(Qt.CursorShape.ClosedHandCursor))
             if self._dragging:
                 self.move(self._press_win_pos + delta)
             event.accept()
@@ -163,9 +170,11 @@ class FloatingTriggerButton(QWidget):
     def mouseReleaseEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
             was_dragging = self._dragging
+            self._pressed = False
             self._press_global = None
             self._press_win_pos = None
             self._dragging = False
+            self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
             if was_dragging:
                 self.drag_finished.emit(self.pos())
             elif not self._loading:
