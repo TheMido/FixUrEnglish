@@ -10,6 +10,7 @@ export interface ProviderTarget {
   model: string;
   baseUrl?: string;
   extraHeaders?: Record<string, string>;
+  useJsonFormat?: boolean;
 }
 
 export interface EnvConfig {
@@ -95,6 +96,7 @@ export function buildProviderTargets(env: EnvConfig): ProviderTarget[] {
         baseUrl: string;
         apiKey: string;
         model: string;
+        useJsonFormat?: boolean;
       }>;
       if (Array.isArray(parsed)) {
         buckets.custom = parsed
@@ -106,6 +108,7 @@ export function buildProviderTargets(env: EnvConfig): ProviderTarget[] {
             apiKey: item.apiKey,
             model: item.model,
             baseUrl: item.baseUrl.replace(/\/+$/, ''),
+            useJsonFormat: item.useJsonFormat,
           }));
       }
     } catch {
@@ -196,28 +199,42 @@ async function callOpenAICompatible(
   const baseUrl = (target.baseUrl || 'https://api.openai.com/v1').replace(/\/+$/, '');
   const url = `${baseUrl}/chat/completions`;
 
-  const res = await fetchWithTimeout(
-    url,
-    {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${target.apiKey}`,
-        ...(target.extraHeaders || {}),
+  const doRequest = async (includeResponseFormat: boolean): Promise<Response> => {
+    const payload: Record<string, unknown> = {
+      model: target.model,
+      temperature: 0.2,
+      max_tokens: 1024,
+      messages: [
+        { role: 'system', content: SYSTEM_PROMPT },
+        { role: 'user', content: text },
+      ],
+    };
+    if (includeResponseFormat) {
+      payload.response_format = { type: 'json_object' };
+    }
+    return fetchWithTimeout(
+      url,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${target.apiKey}`,
+          ...(target.extraHeaders || {}),
+        },
+        body: JSON.stringify(payload),
       },
-      body: JSON.stringify({
-        model: target.model,
-        temperature: 0.2,
-        response_format: { type: 'json_object' },
-        messages: [
-          { role: 'system', content: SYSTEM_PROMPT },
-          { role: 'user', content: text },
-        ],
-      }),
-    },
-    timeoutMs,
-    fetchImpl,
-  );
+      timeoutMs,
+      fetchImpl,
+    );
+  };
+
+  const wantJsonFormat = target.useJsonFormat !== false;
+  let res = await doRequest(wantJsonFormat);
+
+  // Some OpenAI-compatible providers (e.g. NVIDIA NIM) reject response_format with 400/422
+  if (!res.ok && wantJsonFormat && (res.status === 400 || res.status === 422)) {
+    res = await doRequest(false);
+  }
 
   if (!res.ok) {
     const body = await res.text().catch(() => '');
@@ -276,7 +293,7 @@ export async function checkTextWithFailover(
     throw new Error('NO_PROVIDERS_CONFIGURED');
   }
 
-  const timeoutMs = Number(env.PROVIDER_TIMEOUT_MS) > 0 ? Number(env.PROVIDER_TIMEOUT_MS) : 9000;
+  const timeoutMs = Number(env.PROVIDER_TIMEOUT_MS) > 0 ? Number(env.PROVIDER_TIMEOUT_MS) : 20000;
   const errors: string[] = [];
 
   for (const target of targets) {

@@ -156,6 +156,7 @@ export function createApp(options: CreateAppOptions = {}): Hono {
           500,
         );
       }
+      console.error('[TelegramEngFix] upstream_failed:', msg);
       return c.json(
         {
           error: 'upstream_failed',
