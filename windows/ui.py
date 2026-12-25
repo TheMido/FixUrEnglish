@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import difflib
+import html
 import math
+import re
 from typing import Optional
 
 from PySide6.QtCore import (
@@ -28,8 +31,8 @@ from PySide6.QtWidgets import (
     QGraphicsDropShadowEffect,
     QHBoxLayout,
     QLabel,
-    QPlainTextEdit,
     QPushButton,
+    QTextEdit,
     QVBoxLayout,
     QWidget,
 )
@@ -37,6 +40,40 @@ from PySide6.QtWidgets import (
 from api_client import CheckResult
 from config import APP_VERSION
 from win32_bridge import make_window_no_activate
+
+TONE_OPTIONS = [
+    ("natural", "Natural"),
+    ("casual", "Casual"),
+    ("formal", "Formal"),
+]
+
+
+def build_diff_html(original: str, improved: str) -> str:
+    """Word-level diff highlighting upgraded/added words in crisp emerald green."""
+    if not original or not original.strip():
+        return html.escape(improved).replace("\n", "<br>")
+
+    tok_re = re.compile(r"\S+|\s+")
+    orig_tokens = tok_re.findall(original.strip())
+    new_tokens = tok_re.findall(improved.strip())
+
+    matcher = difflib.SequenceMatcher(
+        None,
+        [t.lower() for t in orig_tokens],
+        [t.lower() for t in new_tokens],
+        autojunk=False,
+    )
+    parts: list[str] = []
+    for tag, _i1, _i2, j1, j2 in matcher.get_opcodes():
+        segment = "".join(new_tokens[j1:j2])
+        escaped = html.escape(segment).replace("\n", "<br>")
+        if tag in ("replace", "insert") and segment.strip():
+            parts.append(
+                f'<span style="color:#7EE787;background-color:#153626;font-weight:600;">{escaped}</span>'
+            )
+        else:
+            parts.append(escaped)
+    return "".join(parts)
 
 
 def create_app_icon(size: int = 64) -> QIcon:
@@ -287,6 +324,7 @@ class MiniToast(QWidget):
 
 class ReviewPopupCard(QWidget):
     apply_clicked = Signal(str)
+    tone_selected = Signal(str)
     closed = Signal()
 
     def __init__(self) -> None:
@@ -298,7 +336,10 @@ class ReviewPopupCard(QWidget):
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
-        self.setFixedWidth(400)
+        self.setFixedWidth(416)
+
+        self._current_tone = "natural"
+        self._tone_buttons: dict[str, QPushButton] = {}
 
         root = QVBoxLayout(self)
         root.setContentsMargins(10, 10, 10, 10)
@@ -325,6 +366,7 @@ class ReviewPopupCard(QWidget):
         card_layout.setContentsMargins(14, 12, 14, 12)
         card_layout.setSpacing(10)
 
+        # Top row: Grammar + Naturalness badges + Close button
         badges_row = QHBoxLayout()
         badges_row.setSpacing(8)
 
@@ -359,6 +401,25 @@ class ReviewPopupCard(QWidget):
         badges_row.addWidget(close_x)
         card_layout.addLayout(badges_row)
 
+        # Tone pill bar (Natural / Casual / Formal)
+        tone_row = QHBoxLayout()
+        tone_row.setSpacing(6)
+        tone_lbl = QLabel("Tone:")
+        tone_lbl.setFont(QFont("Segoe UI", 8))
+        tone_lbl.setStyleSheet("color: #7F91A4;")
+        tone_row.addWidget(tone_lbl)
+
+        for key, label in TONE_OPTIONS:
+            btn = QPushButton(label)
+            btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+            btn.setFont(QFont("Segoe UI", 8, QFont.Weight.DemiBold))
+            btn.clicked.connect(lambda _checked=False, t=key: self._on_tone_clicked(t))
+            self._tone_buttons[key] = btn
+            tone_row.addWidget(btn)
+        tone_row.addStretch()
+        card_layout.addLayout(tone_row)
+        self._refresh_tone_styles()
+
         self._perfect_banner = QLabel("✓ Your message looks great and natural — no changes needed.")
         self._perfect_banner.setWordWrap(True)
         self._perfect_banner.setFont(QFont("Segoe UI", 9, QFont.Weight.DemiBold))
@@ -376,19 +437,21 @@ class ReviewPopupCard(QWidget):
         self._perfect_banner.hide()
         card_layout.addWidget(self._perfect_banner)
 
-        self._suggestion_label = QLabel("Suggested version:")
+        self._suggestion_label = QLabel("Suggested version (changes highlighted):")
         self._suggestion_label.setFont(QFont("Segoe UI", 9))
         self._suggestion_label.setStyleSheet("color: #9EB0C5;")
         card_layout.addWidget(self._suggestion_label)
 
-        self._text_edit = QPlainTextEdit()
+        # Rich QTextEdit shows green word-diff highlights AND remains directly editable!
+        self._text_edit = QTextEdit()
+        self._text_edit.setAcceptRichText(False)
         self._text_edit.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
         self._text_edit.setFont(QFont("Segoe UI", 10))
-        self._text_edit.setMinimumHeight(68)
-        self._text_edit.setMaximumHeight(150)
+        self._text_edit.setMinimumHeight(72)
+        self._text_edit.setMaximumHeight(160)
         self._text_edit.setStyleSheet(
             """
-            QPlainTextEdit {
+            QTextEdit {
                 background-color: #0E1621;
                 color: #F0F6FC;
                 border: 1px solid #263648;
@@ -396,7 +459,7 @@ class ReviewPopupCard(QWidget):
                 padding: 8px 10px;
                 selection-background-color: #2B5278;
             }
-            QPlainTextEdit:focus {
+            QTextEdit:focus {
                 border: 1px solid #3D95E5;
             }
             """
@@ -460,6 +523,47 @@ class ReviewPopupCard(QWidget):
         QShortcut(QKeySequence("Escape"), self, self.hide_card)
         QShortcut(QKeySequence("Ctrl+Return"), self, self._on_apply)
 
+    def _refresh_tone_styles(self, busy: bool = False) -> None:
+        for key, btn in self._tone_buttons.items():
+            active = key == self._current_tone
+            btn.setEnabled(not busy)
+            if active:
+                btn.setStyleSheet(
+                    """
+                    QPushButton {
+                        background-color: #1F3B5C;
+                        color: #7FB8EE;
+                        border: 1px solid #2A9DF4;
+                        border-radius: 8px;
+                        padding: 3px 10px;
+                    }
+                    """
+                )
+            else:
+                btn.setStyleSheet(
+                    """
+                    QPushButton {
+                        background-color: #1B2432;
+                        color: #8B9BB0;
+                        border: 1px solid #283447;
+                        border-radius: 8px;
+                        padding: 3px 10px;
+                    }
+                    QPushButton:hover {
+                        background-color: #233043;
+                        color: #DCE6F2;
+                    }
+                    """
+                )
+
+    def _on_tone_clicked(self, tone: str) -> None:
+        if tone == self._current_tone:
+            return
+        self._current_tone = tone
+        self._refresh_tone_styles(busy=True)
+        self._suggestion_label.setText(f"Switching to {tone.capitalize()} tone...")
+        self.tone_selected.emit(tone)
+
     def _style_badge(self, label: QLabel, title: str, value: str, level: str) -> None:
         bg, border, fg = _badge_colors(level)
         label.setText(f"{title}: {value}")
@@ -475,11 +579,14 @@ class ReviewPopupCard(QWidget):
             """
         )
 
-    def show_result(self, result: CheckResult, anchor: QPoint) -> None:
+    def show_result(self, result: CheckResult, anchor: QPoint, original_text: str = "") -> None:
+        self._current_tone = result.tone or "natural"
+        self._refresh_tone_styles(busy=False)
         self._style_badge(self._grammar_badge, "Grammar", result.grammar_label, result.grammar)
         self._style_badge(self._natural_badge, "Naturalness", result.naturalness_label, result.naturalness)
 
-        self._text_edit.setPlainText(result.improved)
+        self._suggestion_label.setText("Suggested version (changes highlighted):")
+        self._text_edit.setHtml(build_diff_html(original_text, result.improved))
         self._copy_btn.setText("Copy")
 
         if result.needs_change:

@@ -54,6 +54,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvBatteryStatus: TextView
     private lateinit var rowNotification: View
     private lateinit var tvNotifStatus: TextView
+    private lateinit var switchChatContext: SwitchCompat
     private lateinit var rowUpdates: View
     private lateinit var tvUpdateBadge: TextView
     private lateinit var tvUpdateStatus: TextView
@@ -91,6 +92,7 @@ class MainActivity : AppCompatActivity() {
         tvBatteryStatus = findViewById(R.id.tvBatteryStatus)
         rowNotification = findViewById(R.id.rowNotification)
         tvNotifStatus = findViewById(R.id.tvNotifStatus)
+        switchChatContext = findViewById(R.id.switchChatContext)
         rowUpdates = findViewById(R.id.rowUpdates)
         tvUpdateBadge = findViewById(R.id.tvUpdateBadge)
         tvUpdateStatus = findViewById(R.id.tvUpdateStatus)
@@ -145,6 +147,11 @@ class MainActivity : AppCompatActivity() {
             } else {
                 Toast.makeText(this, "Notification shade toggle is ready.", Toast.LENGTH_SHORT).show()
             }
+        }
+
+        switchChatContext.isChecked = TelegramWatcherService.isChatContextEnabled(this)
+        switchChatContext.setOnCheckedChangeListener { _, isChecked ->
+            TelegramWatcherService.setChatContextEnabled(this, isChecked)
         }
 
         rowUpdates.setOnClickListener {

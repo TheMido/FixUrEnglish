@@ -1,7 +1,17 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
-import { hasEnglishLetters } from './prompt.js';
-import { buildProviderTargets, checkTextWithFailover, EnvConfig } from './providers.js';
+import { waitUntil } from '@vercel/functions';
+import { hasEnglishLetters, normalizeTone, sanitizeContext } from './prompt.js';
+import {
+  benchmarkCandidateModels,
+  buildProviderTargets,
+  checkTextWithFailover,
+  diagnoseProviders,
+  EnvConfig,
+  getRankingSnapshot,
+  maybeSchedulePeriodicProbe,
+  probeModelsAndRank,
+} from './providers.js';
 
 const MAX_TEXT_LENGTH = 1500;
 const RATE_LIMIT_WINDOW_MS = 60_000;
@@ -15,6 +25,15 @@ interface RateEntry {
 export interface CreateAppOptions {
   env?: EnvConfig;
   fetchImpl?: typeof fetch;
+  scheduleBackground?: (promise: Promise<unknown>) => void;
+}
+
+function defaultScheduleBackground(promise: Promise<unknown>): void {
+  try {
+    waitUntil(promise);
+  } catch {
+    void promise;
+  }
 }
 
 export function createApp(options: CreateAppOptions = {}): Hono {
@@ -22,20 +41,67 @@ export function createApp(options: CreateAppOptions = {}): Hono {
   const rateBuckets = new Map<string, RateEntry>();
 
   const getEnv = (): EnvConfig => options.env ?? (process.env as EnvConfig);
+  const scheduleBg = options.scheduleBackground ?? defaultScheduleBackground;
 
   app.use('*', cors());
 
-  const healthHandler = (c: { json: (data: unknown, status?: number) => Response }) => {
+  const verifyToken = (
+    env: EnvConfig,
+    providedToken: string,
+  ): { ok: true } | { ok: false; status: 401 | 500; error: string; message_fa: string } => {
+    const allowedTokens = (env.APP_TOKENS || env.APP_TOKEN || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    if (allowedTokens.length > 0) {
+      if (!providedToken || !allowedTokens.includes(providedToken)) {
+        return {
+          ok: false,
+          status: 401,
+          error: 'unauthorized',
+          message_fa: 'کد دسترسی معتبر نیست.',
+        };
+      }
+      return { ok: true };
+    }
+    if (env.ALLOW_UNAUTHENTICATED_DEV !== 'true') {
+      return {
+        ok: false,
+        status: 500,
+        error: 'server_misconfigured',
+        message_fa: 'توکن دسترسی روی سرور تنظیم نشده است (APP_TOKENS).',
+      };
+    }
+    return { ok: true };
+  };
+
+  const healthHandler = async (c: {
+    req: { method: string };
+    body: (data: null, status?: 204) => Response;
+    json: (data: unknown, status?: number) => Response;
+  }) => {
+    if (c.req.method === 'HEAD') {
+      return c.body(null, 204);
+    }
     const env = getEnv();
     const targets = buildProviderTargets(env);
+    const snapshot = await getRankingSnapshot(env);
     return c.json({
       ok: true,
       service: 'TelegramEngFix',
       mockMode: env.MOCK_MODE === 'true',
       providersConfigured: targets.length,
+      modelsCount: snapshot.rankedModels.filter((m) => !m.retired).length,
+      keysCount: snapshot.keyQueueOrder.length,
+      lastProbedAt: snapshot.probedAt,
+      topModel: snapshot.rankedModels.find((m) => !m.retired)?.model ?? null,
+      retiredModels: snapshot.retiredModels,
     });
   };
 
+  // Ultra-lightweight 0-byte pre-warm ping for TLS/Keep-Alive connection warming from clients
+  app.get('/api/ping', (c) => c.body(null, 204));
   app.get('/', (c) => healthHandler(c));
   app.get('/api/health', (c) => healthHandler(c));
   app.get('/health', (c) => healthHandler(c));
@@ -45,38 +111,16 @@ export function createApp(options: CreateAppOptions = {}): Hono {
       header: (name: string) => string | undefined;
       json: <T>() => Promise<T>;
     };
+    header: (name: string, value: string) => void;
     json: (data: unknown, status?: number) => Response;
   }) => {
     const env = getEnv();
-
-    // 1. Token authentication (protects owner's API keys)
-    const allowedTokens = (env.APP_TOKENS || env.APP_TOKEN || '')
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-
     const providedToken = (c.req.header('x-app-token') || '').trim();
-    if (allowedTokens.length > 0) {
-      if (!providedToken || !allowedTokens.includes(providedToken)) {
-        return c.json(
-          {
-            error: 'unauthorized',
-            message_fa: 'کد دسترسی معتبر نیست.',
-          },
-          401,
-        );
-      }
-    } else if (env.ALLOW_UNAUTHENTICATED_DEV !== 'true') {
-      return c.json(
-        {
-          error: 'server_misconfigured',
-          message_fa: 'توکن دسترسی روی سرور تنظیم نشده است (APP_TOKENS).',
-        },
-        500,
-      );
+    const auth = verifyToken(env, providedToken);
+    if (!auth.ok) {
+      return c.json({ error: auth.error, message_fa: auth.message_fa }, auth.status);
     }
 
-    // 2. Lightweight per-key/IP rate limiting
     const forwardedIp = (c.req.header('x-forwarded-for') || '').split(',')[0].trim();
     const bucketKey = `${providedToken || 'dev'}:${forwardedIp || 'local'}`;
     const now = Date.now();
@@ -96,10 +140,9 @@ export function createApp(options: CreateAppOptions = {}): Hono {
       }
     }
 
-    // 3. Parse and validate body
-    let body: { text?: unknown };
+    let body: { text?: unknown; tone?: unknown; context?: unknown };
     try {
-      body = await c.req.json<{ text?: unknown }>();
+      body = await c.req.json<{ text?: unknown; tone?: unknown; context?: unknown }>();
     } catch {
       return c.json(
         {
@@ -141,10 +184,20 @@ export function createApp(options: CreateAppOptions = {}): Hono {
       );
     }
 
-    // 4. Call AI providers with automatic failover
+    const tone = normalizeTone(body.tone);
+    const context = sanitizeContext(body.context);
+
     try {
-      const { result } = await checkTextWithFailover(text, env, options.fetchImpl);
-      return c.json(result, 200);
+      const outcome = await checkTextWithFailover(text, env, options.fetchImpl, scheduleBg, {
+        tone,
+        context,
+      });
+      maybeSchedulePeriodicProbe(env, scheduleBg, options.fetchImpl);
+      c.header('X-FixUrEnglish-Latency', `${outcome.latencyMs}ms`);
+      c.header('X-FixUrEnglish-Cache', outcome.cacheHit ? 'HIT' : 'MISS');
+      c.header('X-FixUrEnglish-Model', outcome.providerUsed);
+      c.header('X-FixUrEnglish-Tone', tone);
+      return c.json(outcome.result, 200);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (msg === 'NO_PROVIDERS_CONFIGURED') {
@@ -169,6 +222,54 @@ export function createApp(options: CreateAppOptions = {}): Hono {
 
   app.post('/api/check', (c) => checkHandler(c));
   app.post('/check', (c) => checkHandler(c));
+
+  const probeHandler = async (c: {
+    req: { header: (name: string) => string | undefined };
+    json: (data: unknown, status?: number) => Response;
+  }) => {
+    const env = getEnv();
+    const providedToken = (c.req.header('x-app-token') || '').trim();
+    const auth = verifyToken(env, providedToken);
+    if (!auth.ok) {
+      return c.json({ error: auth.error }, auth.status);
+    }
+    const report = await probeModelsAndRank(env, options.fetchImpl);
+    return c.json(report, 200);
+  };
+
+  app.get('/api/probe', (c) => probeHandler(c));
+  app.post('/api/probe', (c) => probeHandler(c));
+
+  const diagnoseHandler = async (c: {
+    req: { header: (name: string) => string | undefined };
+    json: (data: unknown, status?: number) => Response;
+  }) => {
+    const env = getEnv();
+    const providedToken = (c.req.header('x-app-token') || '').trim();
+    const auth = verifyToken(env, providedToken);
+    if (!auth.ok) {
+      return c.json({ error: auth.error }, auth.status);
+    }
+    const report = await diagnoseProviders(env, options.fetchImpl);
+    return c.json(report, 200);
+  };
+
+  app.get('/api/diagnose', (c) => diagnoseHandler(c));
+
+  app.post('/api/benchmark', async (c) => {
+    const env = getEnv();
+    const providedToken = (c.req.header('x-app-token') || '').trim();
+    const auth = verifyToken(env, providedToken);
+    if (!auth.ok) {
+      return c.json({ error: auth.error }, auth.status);
+    }
+    const body = await c.req
+      .json<{ models?: string[]; baseUrl?: string }>()
+      .catch(() => ({ models: [], baseUrl: undefined }));
+    const models = Array.isArray(body.models) ? body.models.map((m) => String(m).trim()).filter(Boolean) : [];
+    const report = await benchmarkCandidateModels(env, models, options.fetchImpl, body.baseUrl);
+    return c.json(report, 200);
+  });
 
   return app;
 }

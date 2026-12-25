@@ -2,6 +2,7 @@ package com.themido.fixurenglish
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -9,6 +10,21 @@ import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URL
+import java.util.concurrent.atomic.AtomicLong
+
+data class ChatContextData(
+    val recentMessages: List<String> = emptyList(),
+    val replyTo: String? = null
+) {
+    fun isEmpty(): Boolean = recentMessages.isEmpty() && replyTo.isNullOrBlank()
+
+    fun cacheFingerprint(): String {
+        if (isEmpty()) return ""
+        val r = replyTo?.trim().orEmpty()
+        val m = recentMessages.joinToString("\u001f") { it.trim() }
+        return "$r\u001e$m".hashCode().toString()
+    }
+}
 
 data class CheckResult(
     val grammar: String,
@@ -16,7 +32,8 @@ data class CheckResult(
     val naturalness: String,
     val naturalnessLabel: String,
     val needsChange: Boolean,
-    val improved: String
+    val improved: String,
+    val tone: String = "natural"
 )
 
 class ApiClientException(val messageText: String, val code: String = "error") : Exception(messageText)
@@ -35,6 +52,8 @@ object ApiClient {
         "unnatural" to "Unnatural"
     )
 
+    private val VALID_TONES = setOf("natural", "casual", "formal")
+
     private val ERROR_MESSAGES_EN = mapOf(
         "unauthorized" to "Invalid access token.",
         "server_misconfigured" to "Server token is not configured.",
@@ -47,6 +66,17 @@ object ApiClient {
         "upstream_failed" to "AI service didn't respond. Please try again."
     )
 
+    private const val PREWARM_MIN_INTERVAL_MS = 45_000L
+    private const val LOCAL_CACHE_MAX = 40
+
+    private val lastPrewarmAt = AtomicLong(0L)
+
+    private val localCache = object : LinkedHashMap<String, CheckResult>(48, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CheckResult>?): Boolean {
+            return size > LOCAL_CACHE_MAX
+        }
+    }
+
     private val endpoints: List<String> by lazy {
         BuildConfig.ENDPOINTS
             .split(",")
@@ -56,6 +86,41 @@ object ApiClient {
 
     private val appToken: String
         get() = BuildConfig.APP_TOKEN.trim()
+
+    private fun normalizeTone(tone: String?): String {
+        val t = tone?.trim()?.lowercase().orEmpty()
+        return if (t in VALID_TONES) t else "natural"
+    }
+
+    /**
+     * Silently warms the TCP + TLS Keep-Alive socket to the primary endpoint while the user types.
+     * Throttled to once every 45 seconds and uses HEAD /api/health (zero AI tokens).
+     */
+    suspend fun prewarm() = withContext(Dispatchers.IO) {
+        val base = endpoints.firstOrNull() ?: return@withContext
+        val now = System.currentTimeMillis()
+        val prev = lastPrewarmAt.get()
+        if (now - prev < PREWARM_MIN_INTERVAL_MS) return@withContext
+        if (!lastPrewarmAt.compareAndSet(prev, now)) return@withContext
+
+        var conn: HttpURLConnection? = null
+        try {
+            conn = (URL("$base/api/health").openConnection() as HttpURLConnection).apply {
+                requestMethod = "HEAD"
+                connectTimeout = 4000
+                readTimeout = 4000
+                setRequestProperty("Connection", "keep-alive")
+            }
+            conn.responseCode
+            // Drain stream cleanly (if any) without calling disconnect() so the socket stays pooled
+            try {
+                conn.inputStream?.use { it.readBytes() }
+            } catch (_: Exception) {
+            }
+        } catch (_: Exception) {
+            conn?.disconnect()
+        }
+    }
 
     suspend fun checkHealth(): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         if (endpoints.isEmpty()) {
@@ -68,10 +133,11 @@ object ApiClient {
                     requestMethod = "GET"
                     connectTimeout = 8000
                     readTimeout = 8000
+                    setRequestProperty("Connection", "keep-alive")
                 }
                 val code = conn.responseCode
+                val body = readStream(conn)
                 if (code == 200) {
-                    val body = readStream(conn)
                     val json = JSONObject(body)
                     if (json.optBoolean("ok", false)) {
                         val providers = json.optInt("providersConfigured", 0)
@@ -79,21 +145,55 @@ object ApiClient {
                     }
                 }
             } catch (_: Exception) {
-                // Try next mirror endpoint
-            } finally {
                 conn?.disconnect()
             }
         }
         false to "Could not reach server. Check your internet connection."
     }
 
-    suspend fun checkText(text: String): CheckResult = withContext(Dispatchers.IO) {
+    suspend fun checkText(
+        text: String,
+        tone: String = "natural",
+        context: ChatContextData? = null
+    ): CheckResult = withContext(Dispatchers.IO) {
         if (endpoints.isEmpty()) {
             throw ApiClientException("Server URL is not configured.", "no_endpoints")
         }
 
+        val normTone = normalizeTone(tone)
+        val trimmed = text.trim()
+        val ctxFp = context?.cacheFingerprint().orEmpty()
+        val cacheKey = "$normTone|$ctxFp|$trimmed"
+
+        synchronized(localCache) {
+            localCache[cacheKey]?.let { return@withContext it }
+        }
+
+        val payloadJson = JSONObject()
+            .put("text", trimmed)
+            .put("tone", normTone)
+
+        if (context != null && !context.isEmpty()) {
+            val ctxObj = JSONObject()
+            if (context.recentMessages.isNotEmpty()) {
+                val arr = JSONArray()
+                context.recentMessages.takeLast(4).forEach { msg ->
+                    val cleaned = msg.trim().take(160)
+                    if (cleaned.isNotEmpty()) arr.put(cleaned)
+                }
+                if (arr.length() > 0) ctxObj.put("recentMessages", arr)
+            }
+            val replyClean = context.replyTo?.trim()?.take(160).orEmpty()
+            if (replyClean.isNotEmpty()) {
+                ctxObj.put("replyTo", replyClean)
+            }
+            if (ctxObj.length() > 0) {
+                payloadJson.put("context", ctxObj)
+            }
+        }
+
+        val payload = payloadJson.toString()
         var lastError: ApiClientException? = null
-        val payload = JSONObject().put("text", text).toString()
 
         for (base in endpoints) {
             var conn: HttpURLConnection? = null
@@ -101,9 +201,10 @@ object ApiClient {
                 conn = (URL("$base/api/check").openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
                     doOutput = true
-                    connectTimeout = 10000
-                    readTimeout = 15000
+                    connectTimeout = 8000
+                    readTimeout = 14000
                     setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                    setRequestProperty("Connection", "keep-alive")
                     setRequestProperty("X-App-Token", appToken)
                 }
 
@@ -124,14 +225,20 @@ object ApiClient {
                 if (status == 200) {
                     val grammar = json.optString("grammar", "minor").lowercase()
                     val naturalness = json.optString("naturalness", "okay").lowercase()
-                    return@withContext CheckResult(
+                    val result = CheckResult(
                         grammar = grammar,
                         grammarLabel = GRAMMAR_EN[grammar] ?: "Minor Fix",
                         naturalness = naturalness,
                         naturalnessLabel = NATURALNESS_EN[naturalness] ?: "Okay",
                         needsChange = json.optBoolean("needs_change", true),
-                        improved = json.optString("improved", "").trim()
+                        improved = json.optString("improved", "").trim(),
+                        tone = normalizeTone(json.optString("tone", normTone))
                     )
+                    synchronized(localCache) {
+                        localCache[cacheKey] = result
+                    }
+                    lastPrewarmAt.set(System.currentTimeMillis())
+                    return@withContext result
                 }
 
                 val errCode = json.optString("error", "http_$status")
@@ -151,11 +258,11 @@ object ApiClient {
             } catch (e: ApiClientException) {
                 throw e
             } catch (_: SocketTimeoutException) {
+                conn?.disconnect()
                 lastError = ApiClientException("Request timed out. Please try again.", "timeout")
             } catch (_: Exception) {
-                lastError = ApiClientException("Could not reach server. Check your internet connection.", "network")
-            } finally {
                 conn?.disconnect()
+                lastError = ApiClientException("Could not reach server. Check your internet connection.", "network")
             }
         }
 

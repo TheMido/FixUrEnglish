@@ -5,7 +5,7 @@ import ctypes.wintypes as wintypes
 import os
 import time
 from dataclasses import dataclass
-from typing import Optional
+from typing import Dict, Optional
 
 user32 = ctypes.windll.user32
 kernel32 = ctypes.windll.kernel32
@@ -35,8 +35,18 @@ MOD_SHIFT = 0x0004
 MOD_NOREPEAT = 0x4000
 VK_G = 0x47
 
+CF_TEXT = 1
+CF_OEMTEXT = 7
+CF_DIB = 8
 CF_UNICODETEXT = 13
+CF_HDROP = 15
+CF_LOCALE = 16
+CF_DIBV5 = 17
 GMEM_MOVEABLE = 0x0002
+
+# GDI / non-HGLOBAL formats that must NOT be copied with GlobalLock/GlobalSize
+_UNSAFE_NON_MEMORY_FORMATS = {2, 3, 9, 14, 0x0082, 0x0083, 0x008E}
+_MAX_SAVED_CLIPBOARD_BYTES = 16 * 1024 * 1024  # 16 MB safety cap per format
 
 CLIPBOARD_SENTINEL = "__TELEGRAM_ENG_FIX_EMPTY_SENTINEL_9f3a__"
 
@@ -93,6 +103,9 @@ user32.OpenClipboard.argtypes = [wintypes.HWND]
 user32.OpenClipboard.restype = wintypes.BOOL
 user32.CloseClipboard.restype = wintypes.BOOL
 user32.EmptyClipboard.restype = wintypes.BOOL
+user32.EnumClipboardFormats.argtypes = [wintypes.UINT]
+user32.EnumClipboardFormats.restype = wintypes.UINT
+user32.GetClipboardSequenceNumber.restype = wintypes.DWORD
 user32.GetClipboardData.argtypes = [wintypes.UINT]
 user32.GetClipboardData.restype = wintypes.HANDLE
 user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
@@ -111,6 +124,8 @@ kernel32.QueryFullProcessImageNameW.argtypes = [
 kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
 kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
 kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
+kernel32.GlobalSize.argtypes = [wintypes.HGLOBAL]
+kernel32.GlobalSize.restype = ctypes.c_size_t
 kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
 kernel32.GlobalLock.restype = ctypes.c_void_p
 kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
@@ -218,12 +233,73 @@ def is_telegram_hwnd(hwnd: int) -> bool:
     return name in TELEGRAM_PROCESS_NAMES if name else False
 
 
-def _open_clipboard_retry(retries: int = 8, delay: float = 0.015) -> bool:
+def _open_clipboard_retry(retries: int = 8, delay: float = 0.01) -> bool:
     for _ in range(retries):
         if user32.OpenClipboard(None):
             return True
         time.sleep(delay)
     return False
+
+
+def snapshot_clipboard() -> Dict[int, bytes]:
+    """Saves all HGLOBAL clipboard formats (text, images/DIB, files/HDROP, HTML) so nothing is lost."""
+    saved: Dict[int, bytes] = {}
+    if not _open_clipboard_retry():
+        return saved
+    try:
+        fmt = 0
+        while True:
+            fmt = int(user32.EnumClipboardFormats(fmt))
+            if fmt == 0:
+                break
+            if fmt in _UNSAFE_NON_MEMORY_FORMATS:
+                continue
+            handle = user32.GetClipboardData(fmt)
+            if not handle:
+                continue
+            size = int(kernel32.GlobalSize(handle))
+            if size <= 0 or size > _MAX_SAVED_CLIPBOARD_BYTES:
+                continue
+            ptr = kernel32.GlobalLock(handle)
+            if not ptr:
+                continue
+            try:
+                saved[fmt] = ctypes.string_at(ptr, size)
+            finally:
+                kernel32.GlobalUnlock(handle)
+    except Exception:
+        pass
+    finally:
+        user32.CloseClipboard()
+    return saved
+
+
+def restore_clipboard(saved: Dict[int, bytes]) -> None:
+    """Restores all previously snapshotted clipboard formats."""
+    if not saved:
+        return
+    if not _open_clipboard_retry():
+        return
+    try:
+        user32.EmptyClipboard()
+        for fmt, raw in saved.items():
+            if not raw:
+                continue
+            h_mem = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(raw))
+            if not h_mem:
+                continue
+            ptr = kernel32.GlobalLock(h_mem)
+            if not ptr:
+                continue
+            try:
+                ctypes.memmove(ptr, raw, len(raw))
+            finally:
+                kernel32.GlobalUnlock(h_mem)
+            user32.SetClipboardData(fmt, h_mem)
+    except Exception:
+        pass
+    finally:
+        user32.CloseClipboard()
 
 
 def get_clipboard_text() -> Optional[str]:
@@ -288,7 +364,7 @@ def _release_modifiers() -> None:
             to_release.append(_make_key_input(vk, key_up=True))
     if to_release:
         _send_inputs(to_release)
-        time.sleep(0.02)
+        time.sleep(0.012)
 
 
 def _send_ctrl_combo(vk_key: int) -> None:
@@ -312,55 +388,56 @@ def _send_single_key(vk_key: int) -> None:
 
 
 def read_text_from_telegram(telegram_hwnd: int) -> str:
-    """Non-destructively reads text from Telegram's focused input box without losing user clipboard."""
+    """Fast, multi-format clipboard-safe read using GetClipboardSequenceNumber polling."""
     if not telegram_hwnd or not user32.IsWindow(telegram_hwnd):
         return ""
 
-    saved_clipboard = get_clipboard_text()
+    saved_clip = snapshot_clipboard()
     try:
         set_clipboard_text(CLIPBOARD_SENTINEL)
+        seq_before = int(user32.GetClipboardSequenceNumber())
         _release_modifiers()
         if get_foreground_hwnd() != telegram_hwnd:
             user32.SetForegroundWindow(telegram_hwnd)
-            time.sleep(0.05)
+            time.sleep(0.025)
 
         _send_ctrl_combo(VK_A)
-        time.sleep(0.035)
+        time.sleep(0.015)
         _send_ctrl_combo(VK_C)
 
         copied: Optional[str] = None
-        for _ in range(12):
-            time.sleep(0.025)
-            current = get_clipboard_text()
-            if current is not None and current != CLIPBOARD_SENTINEL:
-                copied = current
-                break
+        for _ in range(25):  # Up to 200ms max, typically finishes in ~16-32ms!
+            time.sleep(0.008)
+            if int(user32.GetClipboardSequenceNumber()) != seq_before:
+                current = get_clipboard_text()
+                if current is not None and current != CLIPBOARD_SENTINEL:
+                    copied = current
+                    break
 
-        # Move cursor to end so text doesn't stay selected awkwardly
         _send_single_key(VK_RIGHT)
         return (copied or "").strip()
     finally:
-        if saved_clipboard is not None:
-            set_clipboard_text(saved_clipboard)
+        if saved_clip:
+            restore_clipboard(saved_clip)
 
 
 def replace_text_in_telegram(telegram_hwnd: int, new_text: str) -> bool:
-    """Replaces the text inside Telegram's message box with new_text, preserving user clipboard."""
+    """Replaces text inside Telegram's message box while preserving all user clipboard formats."""
     if not telegram_hwnd or not user32.IsWindow(telegram_hwnd):
         return False
 
-    saved_clipboard = get_clipboard_text()
+    saved_clip = snapshot_clipboard()
     try:
         if not set_clipboard_text(new_text):
             return False
         _release_modifiers()
         user32.SetForegroundWindow(telegram_hwnd)
-        time.sleep(0.06)
+        time.sleep(0.03)
         _send_ctrl_combo(VK_A)
-        time.sleep(0.035)
+        time.sleep(0.015)
         _send_ctrl_combo(VK_V)
-        time.sleep(0.12)
+        time.sleep(0.07)
         return True
     finally:
-        if saved_clipboard is not None:
-            set_clipboard_text(saved_clipboard)
+        if saved_clip:
+            restore_clipboard(saved_clip)

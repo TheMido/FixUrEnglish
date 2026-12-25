@@ -70,12 +70,81 @@
                 android:textStyle="bold" />
         </LinearLayout>
 
+        <!-- One-Tap Tone Selector Row -->
+        <LinearLayout
+            android:id="@+id/toneRow"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/chipToneNatural"
+                android:layout_width="wrap_content"
+                android:layout_height="28dp"
+                android:background="@drawable/bg_chip_active"
+                android:gravity="center"
+                android:paddingStart="11dp"
+                android:paddingEnd="11dp"
+                android:text="Natural"
+                android:textColor="#E8F1FA"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+
+            <View
+                android:layout_width="6dp"
+                android:layout_height="1dp" />
+
+            <TextView
+                android:id="@+id/chipToneCasual"
+                android:layout_width="wrap_content"
+                android:layout_height="28dp"
+                android:background="@drawable/bg_chip_idle"
+                android:gravity="center"
+                android:paddingStart="11dp"
+                android:paddingEnd="11dp"
+                android:text="Casual"
+                android:textColor="#8E9CB0"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+
+            <View
+                android:layout_width="6dp"
+                android:layout_height="1dp" />
+
+            <TextView
+                android:id="@+id/chipToneFormal"
+                android:layout_width="wrap_content"
+                android:layout_height="28dp"
+                android:background="@drawable/bg_chip_idle"
+                android:gravity="center"
+                android:paddingStart="11dp"
+                android:paddingEnd="11dp"
+                android:text="Formal"
+                android:textColor="#8E9CB0"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
+
+            <ProgressBar
+                android:id="@+id/pbToneLoading"
+                android:layout_width="16dp"
+                android:layout_height="16dp"
+                android:indeterminateTint="#2A9DF4"
+                android:visibility="gone" />
+        </LinearLayout>
+
         <!-- Perfect Banner -->
         <TextView
             android:id="@+id/tvPerfectBanner"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
+            android:layout_marginTop="10dp"
             android:background="@drawable/bg_badge_green"
             android:padding="11dp"
             android:text="Your message sounds great and natural — no changes needed."
@@ -89,7 +158,7 @@
             android:id="@+id/tvSuggestionTitle"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
+            android:layout_marginTop="10dp"
             android:text="Suggested version"
             android:textColor="#8E9CB0"
             android:textSize="12sp" />

@@ -11,9 +11,9 @@ One-click English grammar & naturalness checker for **Telegram** on **Android** 
 
 ## Download (Android)
 
-Download the latest universal APK from **[GitHub Releases](https://github.com/TheMido/FixUrEnglish/releases/latest)** (`FixUrEnglish-v1.0.0.apk`, works on Android 6.0 – 16 across all 32/64-bit devices):
+Download the latest universal APK from **[GitHub Releases](https://github.com/TheMido/FixUrEnglish/releases/latest)** (`FixUrEnglish-v1.1.0.apk`, works on Android 6.0 – 16 across all 32/64-bit devices):
 
-1. Install **`FixUrEnglish-v1.0.0.apk`**.
+1. Install **`FixUrEnglish-v1.1.0.apk`** (upgrades seamlessly over `v1.0.0` — or update directly from inside the app via **Check for Updates**).
 2. Open **Accessibility Service** → go to **Downloaded apps** (Xiaomi) or **Installed apps** (Samsung / Pixel) and enable **FixUrEnglish**.
 3. Tap **Background Stability → Allow** so your phone never stops the floating button in the background.
 
@@ -21,13 +21,15 @@ Download the latest universal APK from **[GitHub Releases](https://github.com/Th
 
 ## Features
 
-- **Native Android App (`android/`):** Universal single APK (`minSdk 23`, `targetSdk 35`, `v1 + v2` signed) with a steady pinned floating button, silent top notification-shade **Turn Off** button, Quick Settings tile, 1-tap Background Stability exemption, and built-in **GitHub Releases Update Checker**.
-- **Native-feeling Telegram Overlay (`windows/`):** A subtle floating `✨` button appears beside active Telegram Desktop clients (`Telegram.exe`, `AyuGram`, `Kotatogram`, `64Gram`, `Unigram`, `MaterialGram`), moves smoothly with the window, and never steals focus.
-- **One-Click Check & Apply:** Reads your draft without losing your clipboard, evaluates **Grammar** & **Naturalness**, suggests a cleaner natural version (no clutter), and replaces the message in one click.
+- **Semantic & Idiomatic Upgrades:** Goes beyond spelling and grammar — elevates weak phrasing into natural native English (e.g. *"very hungry"* → *"starving"*, *"very tired"* → *"exhausted"*), and rescues mixed **Persian / Finglish** words mid-sentence.
+- **One-Tap Tone Selector & Word Diff:** Switch between **Natural**, **Casual**, and **Formal** directly inside the review card, with green **word-level diff highlighting** showing exactly what changed (applied cleanly as plain text).
+- **Chat & Reply Context (Android):** Optionally reads the last few visible chat messages and any active **Reply-to** preview bar so suggestions match the conversation (toggleable in settings).
+- **Native Android App (`android/`):** Universal single APK (`minSdk 23`, `targetSdk 35`, `v1 + v2` signed) with a steady pinned floating button, silent top notification-shade **Turn Off** button, Quick Settings tile, TLS Keep-Alive pre-warming + local LRU cache, 1-tap Background Stability exemption, and built-in **GitHub Releases Update Checker**.
+- **Native-feeling Telegram Overlay (`windows/`):** A subtle floating `✨` button appears beside active Telegram Desktop clients (`Telegram.exe`, `AyuGram`, `Kotatogram`, `64Gram`, `Unigram`, `MaterialGram`), moves smoothly with the window, preserves multi-format clipboard contents (images, files, HTML), and uses persistent Keep-Alive connections.
 - **Zero-Install Portable `.exe`:** Builds into a single standalone `TelegramEngFix.exe` with pre-configured endpoints & token so non-technical friends just double-click and go.
-- **Free Multi-Provider AI Relay (`server/`):**
-  - Built with [Hono](https://hono.dev/) — deploy for free on **Vercel** and/or **Netlify** (with multi-endpoint fallback in the client).
-  - Automatic **multi-provider & random multi-key load balancing + failover** across **NVIDIA NIM**, **Groq**, **Google Gemini**, **OpenRouter**, **OpenAI**, **DeepSeek**, and custom OpenAI-compatible APIs.
+- **Fast Multi-Provider AI Relay (`server/`):**
+  - Built with [Hono](https://hono.dev/) on **Vercel** (`fra1` Frankfurt) and/or **Netlify** with **Vercel Runtime Cache** shared across all users.
+  - **Complexity-based routing** (ultra-fast **Groq LPU** for everyday chat messages, frontier models for longer multi-line messages), hedged racing, round-robin multi-key rotation, periodic model benchmarking, and automatic **quarantine of retired (`404`/`410`) models**.
   - Protected with `X-App-Token`, rate limiting, and non-English filtering to protect your API quota.
 - **Secret-Safe by Design:** All AI API keys stay strictly in serverless Environment Variables; local build secrets live in git-ignored `windows/local_secrets.py` and `android/local.secrets.properties`.
 
@@ -50,7 +52,7 @@ FixUrEnglish/
 │   └── build_exe.ps1    # Single-file portable .exe packager
 ├── android/         # Native Android app (Kotlin + AccessibilityService)
 │   ├── app/src/     # Main UI, overlay controller, keep-alive FGS, updater
-│   ├── version.properties  # App version metadata (v1.0.0)
+│   ├── version.properties  # App version metadata (v1.1.0)
 │   └── build_apk.ps1       # Portable universal release APK builder
 ```
 
@@ -88,7 +90,7 @@ npm test
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\android\build_apk.ps1
    ```
-3. Share `android/dist/FixUrEnglish-v1.0.0.apk` (compatible with Android 6.0 – 16).
+3. Share `android/dist/FixUrEnglish-v1.1.0.apk` (compatible with Android 6.0 – 16).
 
 ---
 

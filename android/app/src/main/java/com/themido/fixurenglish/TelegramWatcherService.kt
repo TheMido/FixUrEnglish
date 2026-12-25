@@ -25,6 +25,7 @@ class TelegramWatcherService : AccessibilityService() {
     companion object {
         const val PREFS_NAME = "tef_settings"
         const val KEY_ASSISTANT_ENABLED = "assistant_enabled"
+        const val KEY_CHAT_CONTEXT_ENABLED = "chat_context_enabled"
 
         @Volatile
         var isRunning: Boolean = false
@@ -70,7 +71,27 @@ class TelegramWatcherService : AccessibilityService() {
             notifyListeners()
         }
 
+        fun isChatContextEnabled(context: Context): Boolean {
+            return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_CHAT_CONTEXT_ENABLED, true)
+        }
+
+        fun setChatContextEnabled(context: Context, enabled: Boolean) {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_CHAT_CONTEXT_ENABLED, enabled)
+                .apply()
+        }
+
         private val ENGLISH_REGEX = Regex("[A-Za-z]")
+        private val TIMESTAMP_REGEX = Regex("^(\\d{1,2}:\\d{2}(\\s?[APap][Mm])?|\\d{1,4}|Today|Yesterday|\\d{1,2}\\s+[A-Za-z]{3,9}|[A-Za-z]{3,9}\\s+\\d{1,2})$", RegexOption.IGNORE_CASE)
+        private val TRAILING_TIME_REGEX = Regex("\\s+\\d{1,2}:\\d{2}(\\s?[APap][Mm])?$")
+        private val UI_CHROME_LABELS = setOf(
+            "emoji", "stickers", "attach", "attach media", "voice message", "video message",
+            "send", "back", "go back", "search", "call", "more options", "close", "cancel",
+            "message", "bot menu", "mute", "unmute", "reply", "forward", "delete", "copy",
+            "pin", "edit", "scroll to bottom", "new message", "record voice message"
+        )
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -79,6 +100,11 @@ class TelegramWatcherService : AccessibilityService() {
     private lateinit var overlay: OverlayController
 
     private var latestText = ""
+    private var lastOriginalText = ""
+    private var lastChatContext: ChatContextData? = null
+    private var currentTone = "natural"
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -87,7 +113,8 @@ class TelegramWatcherService : AccessibilityService() {
         overlay = OverlayController(
             context = this,
             onTriggerCheck = ::handleTriggerCheck,
-            onApplyText = ::handleApplyText
+            onApplyText = ::handleApplyText,
+            onToneSelected = ::handleToneSelected
         )
         applyMasterToggle(isMasterEnabled(this))
         QuickToggleTileService.requestSync(this)
@@ -107,6 +134,7 @@ class TelegramWatcherService : AccessibilityService() {
             if (enabled) {
                 overlay.showFloatingButton()
                 KeepAliveForegroundService.start(this)
+                serviceScope.launch { ApiClient.prewarm() }
             } else {
                 checkJob?.cancel()
                 overlay.setLoading(false)
@@ -126,7 +154,7 @@ class TelegramWatcherService : AccessibilityService() {
             KeepAliveForegroundService.start(this)
         }
 
-        // Quietly cache the active editable box text for instant 1-tap checks
+        // Quietly cache the active editable box text & pre-warm TLS socket while typing
         if (event.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED ||
             event.eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED
         ) {
@@ -135,6 +163,9 @@ class TelegramWatcherService : AccessibilityService() {
                 val txt = extractRealText(source)
                 if (txt.isNotEmpty() || event.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED) {
                     latestText = txt
+                }
+                if (txt.length >= 2 && ENGLISH_REGEX.containsMatchIn(txt)) {
+                    serviceScope.launch { ApiClient.prewarm() }
                 }
             }
         }
@@ -206,8 +237,8 @@ class TelegramWatcherService : AccessibilityService() {
             ?: activeRoot
     }
 
-    private fun findMessageInputNode(): AccessibilityNodeInfo? {
-        val root = findActiveAppRoot() ?: return null
+    private fun findMessageInputNode(root: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        if (root == null) return null
         val candidates = mutableListOf<AccessibilityNodeInfo>()
         collectEditableNodes(root, candidates)
         if (candidates.isEmpty()) return null
@@ -234,6 +265,117 @@ class TelegramWatcherService : AccessibilityService() {
         }
     }
 
+    private data class ScreenTextItem(
+        val text: String,
+        val top: Int,
+        val bottom: Int,
+        val isReplyHeader: Boolean
+    )
+
+    /**
+     * Reads up to 4 visible chat messages and any active Reply-to preview bar
+     * sitting directly above the Telegram message input box.
+     */
+    private fun extractChatContext(
+        root: AccessibilityNodeInfo?,
+        inputNode: AccessibilityNodeInfo?
+    ): ChatContextData? {
+        if (!isChatContextEnabled(this) || root == null || inputNode == null) return null
+
+        val inputRect = Rect()
+        inputNode.getBoundsInScreen(inputRect)
+        val headerCutoffY = dp(100)
+        if (inputRect.top <= headerCutoffY + dp(40)) return null
+
+        val replyBandTop = (inputRect.top - dp(86)).coerceAtLeast(headerCutoffY)
+        val items = mutableListOf<ScreenTextItem>()
+        var hasReplyCancelBtn = false
+        var visited = 0
+
+        fun walk(node: AccessibilityNodeInfo?) {
+            if (node == null || visited >= 260) return
+            visited++
+            if (!node.isVisibleToUser || node.isEditable) return
+
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+
+            // Skip nodes below the message input box or completely off-screen
+            if (rect.top >= inputRect.top + dp(4)) return
+
+            // Detect close/cancel button inside the reply preview strip
+            val descRaw = node.contentDescription?.toString()?.trim().orEmpty()
+            if (rect.top >= replyBandTop && rect.bottom <= inputRect.top + dp(4)) {
+                val descLower = descRaw.lowercase()
+                if (descLower.contains("close") || descLower.contains("cancel") || descLower.contains("clear")) {
+                    hasReplyCancelBtn = true
+                }
+            }
+
+            if (rect.top >= headerCutoffY && rect.bottom <= inputRect.top + dp(4) && rect.height() > 0) {
+                val primary = node.text?.toString()?.trim().orEmpty()
+                val raw = if (primary.isNotEmpty()) primary else descRaw
+                if (raw.length >= 2) {
+                    val lower = raw.lowercase()
+                    val isChrome = lower in UI_CHROME_LABELS || TIMESTAMP_REGEX.matches(raw)
+                    if (!isChrome) {
+                        val cleaned = raw
+                            .replace(TRAILING_TIME_REGEX, "")
+                            .replace(Regex("\\s+"), " ")
+                            .trim()
+                        if (cleaned.length >= 2 && !TIMESTAMP_REGEX.matches(cleaned)) {
+                            val isReplyHdr = lower.startsWith("reply to ") ||
+                                lower.startsWith("in reply to ") ||
+                                lower.startsWith("edit message") ||
+                                lower.startsWith("پاسخ به ")
+                            items.add(ScreenTextItem(cleaned.take(180), rect.top, rect.bottom, isReplyHdr))
+                        }
+                    }
+                }
+            }
+
+            for (i in 0 until node.childCount) {
+                walk(node.getChild(i))
+            }
+        }
+
+        try {
+            walk(root)
+        } catch (_: Exception) {
+            return null
+        }
+
+        if (items.isEmpty()) return null
+
+        // Deduplicate while preserving vertical reading order
+        val ordered = items
+            .sortedBy { it.top }
+            .distinctBy { it.text }
+
+        val replyBandItems = ordered.filter { it.top >= replyBandTop }
+        val hasReplyStrip = hasReplyCancelBtn || replyBandItems.any { it.isReplyHeader }
+
+        var replyTo: String? = null
+        val messageItems = if (hasReplyStrip && replyBandItems.isNotEmpty()) {
+            val nonHeaders = replyBandItems.filter { !it.isReplyHeader }
+            replyTo = when {
+                nonHeaders.isNotEmpty() -> nonHeaders.joinToString(" — ") { it.text }.take(160)
+                else -> replyBandItems.last().text.take(160)
+            }
+            ordered.filter { it.top < replyBandTop && !it.isReplyHeader }
+        } else {
+            ordered.filter { !it.isReplyHeader }
+        }
+
+        val recent = messageItems
+            .map { it.text.take(160) }
+            .filter { it.isNotEmpty() && it != replyTo }
+            .takeLast(4)
+
+        val ctx = ChatContextData(recentMessages = recent, replyTo = replyTo)
+        return if (ctx.isEmpty()) null else ctx
+    }
+
     private fun handleTriggerCheck() {
         val activePkg = try {
             rootInActiveWindow?.packageName?.toString().orEmpty()
@@ -245,7 +387,8 @@ class TelegramWatcherService : AccessibilityService() {
             return
         }
 
-        val editable = findMessageInputNode()
+        val root = findActiveAppRoot()
+        val editable = findMessageInputNode(root)
         val freshText = editable?.let { extractRealText(it) }?.ifEmpty { latestText } ?: latestText
         val textToCheck = freshText.trim()
 
@@ -254,29 +397,55 @@ class TelegramWatcherService : AccessibilityService() {
             return
         }
 
+        currentTone = "natural"
+        lastOriginalText = textToCheck
+        lastChatContext = extractChatContext(root, editable)
+
         overlay.hideReviewCard()
         overlay.setLoading(true)
 
+        runCheck(textToCheck, currentTone, lastChatContext, isToneSwitch = false)
+    }
+
+    private fun handleToneSelected(tone: String) {
+        if (tone == currentTone || lastOriginalText.isEmpty()) return
+        currentTone = tone
+        overlay.setCardToneLoading(tone)
+        runCheck(lastOriginalText, tone, lastChatContext, isToneSwitch = true)
+    }
+
+    private fun runCheck(
+        textToCheck: String,
+        tone: String,
+        contextData: ChatContextData?,
+        isToneSwitch: Boolean
+    ) {
         checkJob?.cancel()
         checkJob = serviceScope.launch {
             try {
-                val result = ApiClient.checkText(textToCheck)
+                val result = ApiClient.checkText(
+                    text = textToCheck,
+                    tone = tone,
+                    context = contextData
+                )
                 overlay.setLoading(false)
                 if (isMasterEnabled(this@TelegramWatcherService)) {
-                    overlay.showReviewCard(result)
+                    overlay.showReviewCard(result, textToCheck)
                 }
             } catch (e: ApiClientException) {
                 overlay.setLoading(false)
+                if (isToneSwitch) overlay.clearCardToneLoading()
                 overlay.showToast(e.messageText)
             } catch (_: Exception) {
                 overlay.setLoading(false)
+                if (isToneSwitch) overlay.clearCardToneLoading()
                 overlay.showToast("Unexpected error. Please try again.")
             }
         }
     }
 
     private fun handleApplyText(improvedText: String) {
-        val target = findMessageInputNode()
+        val target = findMessageInputNode(findActiveAppRoot())
         if (target != null) {
             val args = Bundle().apply {
                 putCharSequence(

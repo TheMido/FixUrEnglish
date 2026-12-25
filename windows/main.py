@@ -50,18 +50,19 @@ class HotkeyEventFilter(QAbstractNativeEventFilter):
 
 
 class CheckWorker(QThread):
-    finished_ok = Signal(object)
+    finished_ok = Signal(object, str)
     finished_err = Signal(str)
 
-    def __init__(self, client: EngFixApiClient, text: str) -> None:
+    def __init__(self, client: EngFixApiClient, text: str, tone: str = "natural") -> None:
         super().__init__()
         self._client = client
         self._text = text
+        self._tone = tone
 
     def run(self) -> None:
         try:
-            result = self._client.check_text(self._text)
-            self.finished_ok.emit(result)
+            result = self._client.check_text(self._text, tone=self._tone)
+            self.finished_ok.emit(result, self._text)
         except ApiClientError as exc:
             self.finished_err.emit(exc.message)
         except Exception:
@@ -81,6 +82,8 @@ class TelegramEngFixController(QObject):
         self._worker: Optional[CheckWorker] = None
         self._busy = False
         self._non_telegram_ticks = 0
+        self._last_original_text = ""
+        self._current_tone = "natural"
 
         # UI components
         self._icon = create_app_icon(64)
@@ -92,6 +95,7 @@ class TelegramEngFixController(QObject):
 
         self._popup = ReviewPopupCard()
         self._popup.apply_clicked.connect(self._on_apply_text)
+        self._popup.tone_selected.connect(self._on_tone_selected)
 
         self._toast = MiniToast()
 
@@ -189,6 +193,8 @@ class TelegramEngFixController(QObject):
                 self._reposition_button()
                 if not self._button.isVisible():
                     self._button.show()
+                    # Quietly warm TLS connection when user focuses Telegram
+                    self._client.prewarm_async()
                 return
 
         # Keep visible while user interacts with our popup or toast
@@ -236,19 +242,29 @@ class TelegramEngFixController(QObject):
             )
             return
 
+        self._last_original_text = text
+        self._start_check_worker(text, self._current_tone)
+
+    def _on_tone_selected(self, tone: str) -> None:
+        if self._busy or not self._last_original_text:
+            return
+        self._current_tone = tone
+        self._start_check_worker(self._last_original_text, tone)
+
+    def _start_check_worker(self, text: str, tone: str) -> None:
         self._busy = True
         self._button.set_loading(True)
 
-        self._worker = CheckWorker(self._client, text)
+        self._worker = CheckWorker(self._client, text, tone=tone)
         self._worker.finished_ok.connect(self._on_check_success)
         self._worker.finished_err.connect(self._on_check_error)
         self._worker.start()
 
-    def _on_check_success(self, result: CheckResult) -> None:
+    def _on_check_success(self, result: CheckResult, original_text: str) -> None:
         self._busy = False
         self._button.set_loading(False)
         anchor = self._button.pos() if self._button.isVisible() else QPoint(600, 500)
-        self._popup.show_result(result, anchor)
+        self._popup.show_result(result, anchor, original_text=original_text)
 
     def _on_check_error(self, message_fa: str) -> None:
         self._busy = False
